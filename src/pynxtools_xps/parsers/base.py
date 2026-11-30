@@ -25,15 +25,16 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal, Union, get_args, get_origin
 
 import xarray as xr
-
-from pynxtools_xps.logging import _logger
-from pynxtools_xps.parsers.versioning import (
+from pynxtools.dataconverter.readers.parsers.versioning import (
     VersionRange,
     VersionTuple,
-    _format_version,
-    _version_ranges_overlap,
+    format_version,
+    format_version_ranges,
     is_version_supported,
+    version_ranges_overlap,
 )
+
+from pynxtools_xps.logging import _logger
 
 VendorType = Literal["scienta", "specs", "phi", "various"]
 
@@ -381,18 +382,9 @@ class _Parser(ABC):
 
         path = Path(file)
         file_name = path.name
-        version_str = _format_version(version) if version is not None else "<unknown>"
+        version_str = format_version(version) if version is not None else "<unknown>"
 
-        ranges: list[str] = []
-        for lower, upper in cls.supported_versions:
-            lower_str = _format_version(lower)
-            if upper is None:
-                ranges.append(f">= {lower_str}")
-            else:
-                upper_str = _format_version(upper)
-                ranges.append(f"{lower_str} – {upper_str}")
-
-        supported_str = ", ".join(ranges) if ranges else "<none>"
+        supported_str = format_version_ranges(cls.supported_versions)
 
         if version is None:
             return (
@@ -402,19 +394,8 @@ class _Parser(ABC):
             )
 
         return (
-            f"File '{file_name}' has version {version_str}, which is not supported by {cls.__name__}."
+            f"File '{file_name}' has version {version_str}, which is not supported by {cls.__name__}. "
             f"Supported versions: {supported_str}."
-        )
-
-    @classmethod
-    def supported_vendor_err_msg(cls, file: str | Path, vendor: str | None) -> str:
-        path = Path(file)
-        file_name = path.name
-        vendor_str = vendor if vendor is not None else "<unknown>"
-
-        return (
-            f"File '{file_name}' has vendor '{vendor_str}', which is not supported by {cls.__name__}."
-            f"Supported vendor: {cls.supported_vendor}."
         )
 
     @classmethod
@@ -642,16 +623,6 @@ class _XPSMetadataParser(_Parser):
     supported_primary_parser_versions: ClassVar[tuple[VersionRange, ...]] = ()
 
     @classmethod
-    def file_ext_err_msg(cls, file: Path) -> str:
-        suffix = file.suffix or "<no extension>"
-        allowed = ", ".join(cls.supported_file_extensions) or "<none>"
-
-        return (
-            f"Cannot process file '{file.name}' (detected extension: '{suffix}'). "
-            f"{cls.__name__} supports only the following file extensions: {allowed}."
-        )
-
-    @classmethod
     def supports_parser(cls, parser: type[_XPSParser] | _XPSParser) -> bool:
         """Return True if *parser* (class or instance) is compatible with this
         metadata parser."""
@@ -684,15 +655,15 @@ class _XPSMetadataParser(_Parser):
             )
 
         if cls.supported_primary_parser_versions and parser_cls.supported_versions:
-            if not _version_ranges_overlap(
+            if not version_ranges_overlap(
                 parser_cls.supported_versions,
                 cls.supported_primary_parser_versions,
             ):
                 raise ValueError(
                     f"{cls.__name__} does not support any version handled by "
                     f"{parser_cls.__name__}: no overlap between "
-                    f"{parser_cls.supported_versions!r} and "
-                    f"{cls.supported_primary_parser_versions!r}."
+                    f"{format_version_ranges(parser_cls.supported_versions)} and "
+                    f"{format_version_ranges(cls.supported_primary_parser_versions)}."
                 )
 
     def update_main_file_data(self, main_file_data: dict[str, ParsedSpectrum]) -> None:

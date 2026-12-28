@@ -321,7 +321,7 @@ class XPSReader(MultiFormatReader):
         self._pending_metadata: list[_XPSMetadataParser] = []
         self.eln_data: dict[str, Any] = {}
 
-        self.extensions: dict[str, Callable] = {
+        self.extensions = {
             ".yml": self.handle_eln_file,
             ".yaml": self.handle_eln_file,
             ".json": self.set_config_file,

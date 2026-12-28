@@ -20,7 +20,8 @@ Currently, only metadata stored in comments after exporting
 to Vamas format) can be parsed.
 """
 
-from pathlib import Path
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.mapping import _Value
 from pynxtools_xps.parsers.base import _XPSParser
@@ -45,13 +46,15 @@ class KratosParser(_XPSParser):
         """
         self.metadata = KratosMetadata()
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for Kratos main measurement files."""
         # TODO: write parser for actual Kratos data file
         # TODO: implement matches_file accordingly
         return True
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
+        file = probe.path
         # TODO: parse actual data, not just metadata!
         """
         Parse the data file into a list of dictionaries.
@@ -76,6 +79,7 @@ class KratosParser(_XPSParser):
         # header, data = self._separate_header_and_data()
         # self.parse_header_into_metadata(header)
         pass
+        return self._data
 
     def parse_header_into_metadata(self, header: list[str]):
         """

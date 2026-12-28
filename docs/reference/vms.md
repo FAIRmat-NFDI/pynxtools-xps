@@ -81,6 +81,15 @@ Example data is available in the
 pynx convert vms_txt_export.txt eln_data_vms_txt_export.yaml --reader xps --nxdl NXxps --output vms_txt_export.nxs
 ```
 
+The parser for CasaXPS exports has two options. The option `n_headerlines` is the number
+of header lines in each data block. You only need it for exports with an unusual header,
+because without it the parser uses 7 lines for the "Rows of Tables" layout and 8 lines for
+the "Columns of Tables" layout. The option `uniform_energy_steps` is `true` by default, so
+the parser interpolates the spectra until all energy steps have the same size.
+
+You set these options in the `parser-options` section of a params file, or with
+`--parser-option <name>=<value>` on the command line.
+
 ## Further reading
 
 - [Explanation > Parser architecture](../explanation/parser_architecture.md)

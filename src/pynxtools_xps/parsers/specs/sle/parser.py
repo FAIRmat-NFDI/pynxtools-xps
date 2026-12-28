@@ -23,12 +23,15 @@ import copy
 import re
 import sqlite3
 import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
 import xarray as xr
 from lxml import etree as ET
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 from pynxtools.dataconverter.readers.parsers.versioning import (
     VersionRange,
     VersionTuple,
@@ -65,6 +68,16 @@ def _execute_sql_query_with_cur(cur: sqlite3.Cursor, query: str):
     return cur.fetchall()
 
 
+@dataclass
+class SLEOptions:
+    """The options of the SLE parser."""
+
+    # Leave out the alignment spectra.
+    remove_align: bool = True
+    # Add up the data of all detector channels.
+    sum_channels: bool = False
+
+
 class SPECSSLEParser(_XPSParser):
     """
     Generic parser without reading capabilities,
@@ -80,14 +93,16 @@ class SPECSSLEParser(_XPSParser):
         ((4, 1), (4, 130)),  # 4.1 – 4.130
     )
     _SQLITE_MAGIC: ClassVar[bytes] = b"SQLite format 3\x00"
+    options_schema = SLEOptions
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for SPECS SLE files (SQLite 3 with SpecsLabSchedule schema)."""
         try:
-            with open(file, "rb") as f:
-                if f.read(16) != self._SQLITE_MAGIC:
+            with open(probe.path, "rb") as f:
+                if f.read(16) != cls._SQLITE_MAGIC:
                     return False
-            conn = sqlite3.connect(str(file))
+            conn = sqlite3.connect(str(probe.path))
             cur = conn.cursor()
             cur.execute("SELECT Value FROM Configuration WHERE Key='Schedule' LIMIT 1")
             row = cur.fetchone()
@@ -114,14 +129,18 @@ class SPECSSLEParser(_XPSParser):
         }
         self.encoding = np.float32
 
-    def detect_version(self, file: Path) -> VersionTuple | None:
-        self._initiate_file_connection(file)
-        version = self._get_version()
-        version = normalize_version(version)
+    @classmethod
+    def detect_version(cls, probe: FileProbe) -> VersionTuple | None:
+        """Read the version from the Configuration table of the SLE file."""
+        connection = sqlite3.connect(probe.path)
+        try:
+            query = 'SELECT Value FROM Configuration WHERE Key="Version"'
+            version = _execute_sql_query_with_cur(connection.cursor(), query)[0][0]
+        finally:
+            connection.close()
+        return normalize_version(version)
 
-        return version
-
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Parse the file's data and metadata into a flat list of dictionaries.
 
@@ -142,6 +161,7 @@ class SPECSSLEParser(_XPSParser):
             Flat list of dictionaries containing one spectrum each.
 
         """
+        file = probe.path
         self.remove_align = kwargs.get("remove_align", True)
         self.sum_channels = kwargs.get("sum_channels", False)
 
@@ -191,6 +211,7 @@ class SPECSSLEParser(_XPSParser):
         self._reindex_groups()
 
         self._build_parsed_spectra()
+        return self._data
 
     def _build_parsed_spectra(self) -> None:
         """Convert ``self._flat_spectra`` into ``self._data``.

@@ -67,7 +67,10 @@ def define_env(env):
         # Build vendor → sorted list of extensions
         vendor_extensions: dict[str, list[str]] = {}
 
-        for parser in XPSReader.parsers:
+        for parser in XPSReader.file_parsers:
+            # Files that only add metadata, e.g. CasaXPS results, are not listed.
+            if parser.role != "primary":
+                continue
             supported_vendor = parser.supported_vendor
             if supported_vendor is None or supported_vendor not in _VENDOR_META:
                 continue

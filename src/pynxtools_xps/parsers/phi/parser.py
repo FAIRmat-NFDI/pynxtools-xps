@@ -24,6 +24,8 @@ from typing import Any, ClassVar
 
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.logging import _logger
 from pynxtools_xps.mapping import _get_measurement_method_long
@@ -70,16 +72,17 @@ class PHIParser(_XPSParser):
         self.binary_header: np.ndarray
         self._data_header: np.ndarray
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for PHI files: SOFH start marker and EOFH boundary present."""
         try:
-            with open(file, "rb") as f:
+            with open(probe.path, "rb") as f:
                 head = f.read(16384)  # 16 KB covers all known header sizes
             return head[:4] == b"SOFH" and b"EOFH" in head
         except Exception:
             return False
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Parse the .spe, .pro file and populate ``self._data``.
 
@@ -92,6 +95,7 @@ class PHIParser(_XPSParser):
             XPS data filepath.
 
         """
+        file = probe.path
         self.raw_data = self._read_lines(file)
         header, data = self._separate_header_and_data()
         # l = b'\x01'.join(data)
@@ -107,6 +111,7 @@ class PHIParser(_XPSParser):
 
         self.add_metadata_to_each_spectrum()
         self._build_parsed_spectra()
+        return self._data
 
     def _build_parsed_spectra(self) -> None:
         """Build ``self._data`` from ``self._flat_spectra``."""

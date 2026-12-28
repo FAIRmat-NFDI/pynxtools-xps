@@ -21,11 +21,14 @@ Parser for reading XPS data from Specs Lab Prodigy XY exports.
 import itertools
 import re
 from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar
 
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.mapping import (
     _convert_bool,
@@ -43,6 +46,16 @@ from pynxtools_xps.parsers.base import (
 from pynxtools_xps.parsers.specs.xy.metadata import _context
 
 
+@dataclass
+class XYOptions:
+    """The options of the XY parser."""
+
+    # The text that starts a comment line.
+    commentprefix: str = "#"
+    # The number of header lines in each data block.
+    n_headerlines: int = 14
+
+
 class SPECSXYParser(_XPSParser):
     """
     A parser for reading in ASCII-encoded .xy data from Specs Prodigy.
@@ -53,6 +66,7 @@ class SPECSXYParser(_XPSParser):
     config_file: ClassVar[str] = "config_specs_xy.json"
     supported_vendor: ClassVar[VendorType | None] = "specs"
     supported_file_extensions: ClassVar[tuple[str, ...]] = (".xy",)
+    options_schema = XYOptions
     _metadata_exclude_keys: ClassVar[frozenset[str]] = frozenset(
         {
             "loop_no",
@@ -63,10 +77,11 @@ class SPECSXYParser(_XPSParser):
         }
     )
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for SpecsLab Prodigy XY export files."""
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
                 first = f.readline()
             return first.startswith("# Created by:") and "SpecsLab" in first
         except Exception:
@@ -83,7 +98,7 @@ class SPECSXYParser(_XPSParser):
         self.n_headerlines = 14
         self.export_settings = {}
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Parse the .xy file and populate ``self._data``.
 
@@ -101,6 +116,7 @@ class SPECSXYParser(_XPSParser):
             Number of header lines in each data block.
 
         """
+        file = probe.path
         if "commentprefix" in kwargs:
             self.prefix = kwargs["commentprefix"]
         if "n_headerlines" in kwargs:
@@ -112,6 +128,7 @@ class SPECSXYParser(_XPSParser):
 
         groups = self._handle_groups(data)
         self._data = self._build_parsed_spectra(groups)
+        return self._data
 
     def _build_parsed_spectra(
         self, groups: dict[str, Any]

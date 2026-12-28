@@ -25,6 +25,8 @@ from typing import Any, ClassVar
 
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.logging import _logger
 from pynxtools_xps.mapping import (
@@ -76,15 +78,16 @@ class VamasParser(_XPSParser):
 
     _VAMAS_HEADER_PREFIX: ClassVar[str] = "VAMAS Surface Chemical Analysis"
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True if the first line starts with the VAMAS specification prefix."""
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
-                return f.readline().strip().startswith(self._VAMAS_HEADER_PREFIX)
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
+                return f.readline().strip().startswith(cls._VAMAS_HEADER_PREFIX)
         except Exception:
             return False
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """Parse the vamas file and populate ``self._data``.
 
         Each distinct (group_name, spectrum_type) combination becomes one
@@ -98,12 +101,14 @@ class VamasParser(_XPSParser):
         file:
             Path to the VAMAS file to be parsed.
         """
+        file = probe.path
         self._read_lines(file)
         self._parse_header()
         self._parse_blocks()
 
         self._flat_spectra: list[dict[str, Any]] = self._build_list()
         self._build_parsed_spectra()
+        return self._data
 
     def _build_parsed_spectra(self) -> None:
         """Group flat spectra by entry name and build ``self._data``."""

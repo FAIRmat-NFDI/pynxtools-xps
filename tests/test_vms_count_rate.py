@@ -19,6 +19,7 @@
 from pathlib import Path
 
 import pytest
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.parsers.vms.parser import VamasParser
 
@@ -39,7 +40,7 @@ def test_vamas_count_rate_is_not_rounded(tmp_path):
     vms_file.write_text("\n".join(lines) + "\n")
 
     parser = VamasParser()
-    parser.parse(vms_file)
+    parser.parse(FileProbe.from_path(vms_file))
     spectrum = next(iter(parser._data.values()))
     counts = spectrum.raw.values.ravel()
     count_rate = spectrum.data.values.ravel()

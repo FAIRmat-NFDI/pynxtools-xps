@@ -4,5 +4,6 @@ dataconverter:
   input-file:
     - EX439_S718_Au.sle
     - eln_data_sle.yaml
-  remove_align: True
+  parser-options:
+    remove_align: True
   output: Au_25_mbar_O2_no_align.nxs

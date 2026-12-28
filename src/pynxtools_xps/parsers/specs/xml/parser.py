@@ -21,11 +21,12 @@ Parser for reading XPS data from Specs Lab Prodigy XML export.
 import copy
 import re
 import xml.etree.ElementTree as ET
-from pathlib import Path
 from typing import ClassVar
 
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.mapping import Any, _convert_energy_scan_mode
 from pynxtools_xps.parsers.base import (
@@ -60,10 +61,11 @@ class SPECSXMLParser(_XPSParser):
     supported_vendor: ClassVar[VendorType | None] = "specs"
     supported_file_extensions: ClassVar[tuple[str, ...]] = (".xml",)
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for SpecsLab2 XML files (XMLSerializer2 / CORBA / specs.de)."""
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
                 head = f.read(5120)
             return "<?xml" in head and "XMLSerializer2" in head and "specs.de" in head
         except Exception:
@@ -78,12 +80,13 @@ class SPECSXMLParser(_XPSParser):
         self.tail_part_from_other = ""
         self.child_nm_resolvers = "__child_name_resolver__"
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """Start parsing process and parse children recursively.
 
         Parameters
         ----------
         """
+        file = probe.path
         root_element = ET.parse(file).getroot()
         root_element.attrib[self.child_nm_resolvers] = []  # type: ignore[assignment]
         child_num = len(root_element)
@@ -128,6 +131,7 @@ class SPECSXMLParser(_XPSParser):
 
         self.collect_raw_data_to_construct_data()
         self._build_parsed_spectra()
+        return self._data
 
     def pass_child_through_parsers(
         self,

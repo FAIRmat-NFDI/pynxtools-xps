@@ -20,6 +20,7 @@
 from pathlib import Path
 
 import pytest
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.parsers.vms.parser import VamasParser
 
@@ -41,15 +42,15 @@ def test_mapping_scan_mode_is_not_supported_yet(tmp_path):
     file = _with_scan_mode(tmp_path, "MAPPING")
 
     with pytest.raises(NotImplementedError, match="'MAPPING' is not supported yet"):
-        VamasParser().parse(file)
+        VamasParser().parse(FileProbe.from_path(file))
 
 
 def test_invalid_scan_mode_raises(tmp_path):
     file = _with_scan_mode(tmp_path, "SOMETHING_ELSE")
 
     with pytest.raises(ValueError, match="'SOMETHING_ELSE' is not a valid VAMAS scan"):
-        VamasParser().parse(file)
+        VamasParser().parse(FileProbe.from_path(file))
 
 
 def test_regular_scan_mode_still_parses():
-    VamasParser().parse(REGULAR_VMS)
+    VamasParser().parse(FileProbe.from_path(REGULAR_VMS))

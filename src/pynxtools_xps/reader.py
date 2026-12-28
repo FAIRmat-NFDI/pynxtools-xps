@@ -35,7 +35,6 @@ from pynxtools.dataconverter.template import Template
 
 from pynxtools_xps.logging import _logger
 from pynxtools_xps.mapping import attach_time_zone
-from pynxtools_xps.numerics import check_units
 from pynxtools_xps.parsers import (
     PHIParser,
     ScientaHDF5Parser,
@@ -659,51 +658,57 @@ class XPSReader(MultiFormatReader):
         coord = spectrum.data.coords.get(path)
         return np.array(coord.values) if coord is not None else None
 
-    def set_nxdata_defaults(self, template):
-        """Set the default for automatic plotting."""
-        survey_count, count = 0, 0
+    def default_entry(self, entry_names: list[str]) -> str | None:
+        """
+        Choose the entry that viewers open first: the first survey spectrum.
 
-        def _get_unique_nxfit_names(template) -> set[str]:
-            """Extract unique 'ENTRY[<some-name>]/FIT[<some-other-name>]' pairs from template keys."""
-            pattern = re.compile(r"^/?ENTRY\[(?P<entry>[^]]+)\]/FIT\[(?P<fit>[^]]+)\]/")
+        For example, ``Au_in_vacuum__Survey`` from the entries
+        ``["Au_in_vacuum__Au4f", "Au_in_vacuum__Survey"]``. If there is no
+        survey, it is the first entry.
+        """
+        surveys = [name for name in entry_names if "Survey" in name]
+        return surveys[0] if surveys else super().default_entry(entry_names)
 
-            result = set()
-            for key in template:
-                m = pattern.match(key)
-                if m:
-                    result.add(f"{m.group('entry')}/{m.group('fit')}")
-            return result
+    def finalize(self, template: Template) -> None:
+        """
+        Show the fits first, if the data has any.
 
-        def _get_first_matching_fit(
-            entry_name: str, unique_fits: list[str]
-        ) -> str | None:
-            """Return the first '<fit>' name that matches the given entry name, if any."""
-            for fit in unique_fits:
-                if fit.startswith(f"{entry_name}/"):
-                    return fit.split("/", 1)[1]  # Extract only the fit name
-            return None
+        A fit is a group ``/ENTRY[<entry>]/FIT[<fit>]``. Each entry with a fit
+        shows its first fit, and the other entries show their data. The file
+        opens with the first fit, e.g. ``/@default = "FeO__Fe2p/fit"``. Without
+        fits, pynxtools opens the entry from ``default_entry``.
+        """
+        # The config files give fixed units, e.g. "s" for the duration. If a
+        # file has no value for the field, the unit alone is left out.
+        for key in [key for key in template if key.endswith("/@units")]:
+            if template.get(key.removesuffix("/@units")) is None:
+                del template[key]
 
-        # Sorting for deterministic ordering
-        unique_fits = sorted(_get_unique_nxfit_names(template))
+        fits = self._first_fit_of_each_entry(template)
+        if fits:
+            for name in self.get_entry_names():
+                template[f"/ENTRY[{name}]/@default"] = fits.get(name, "data")
+            first = min(fits)
+            template["/@default"] = f"{first}/{fits[first]}"
+        super().finalize(template)
 
-        for entry in self.get_entry_names():
-            if unique_fits:
-                template["/@default"] = unique_fits[0]
-                match = _get_first_matching_fit(entry, unique_fits)
-                if match:
-                    template[f"/ENTRY[{entry}]/@default"] = match
-                else:
-                    template[f"/ENTRY[{entry}]/@default"] = "data"
+    @staticmethod
+    def _first_fit_of_each_entry(template: Template) -> dict[str, str]:
+        """
+        Find the first fit of each entry, in alphabetical order.
 
-            else:
-                if "Survey" in entry and survey_count == 0:
-                    survey_count += 1
-                    template["/@default"] = entry
-
-                # If no Survey, set any scan for default
-                elif survey_count == 0 and count == 0:
-                    count += 1
-                    template["/@default"] = entry
+        For example, the key ``/ENTRY[FeO__Fe2p]/FIT[fit]/title`` gives
+        ``{"FeO__Fe2p": "fit"}``. Keys without a value don't count.
+        """
+        fits: dict[str, str] = {}
+        for key, value in template.items():
+            if value is None:
+                continue
+            match = re.match(r"^/ENTRY\[([^\]]+)\]/FIT\[([^\]]+)\]/", key)
+            if match:
+                entry, fit = match.groups()
+                fits[entry] = min(fit, fits.get(entry, fit))
+        return fits
 
     def read(
         self,
@@ -714,23 +719,7 @@ class XPSReader(MultiFormatReader):
     ) -> dict:
         self.overwrite_keys = _check_multiple_extensions(file_paths)
 
-        template = super().read(template, file_paths, objects, **kwargs)
-        self.set_nxdata_defaults(template)
-
-        final_template = Template()
-        for key, val in template.items():
-            if key.endswith("@units"):
-                parent = key.replace("/@units", "")
-                if parent not in template:
-                    continue
-            if val is not None:
-                if "@units" in key:
-                    check_units(key, val)
-                final_template[key] = val
-                if isinstance(val, dict) and "link" in val:
-                    final_template[f"{key}/@target"] = val["link"]
-
-        return final_template
+        return super().read(template, file_paths, objects, **kwargs)
 
 
 READER = XPSReader

@@ -210,7 +210,7 @@
         "output_heater_power":"@eln",
         "output_heater_power/@units":"@eln",
         "PID_CONTROLLER[pid_controller]/setpoint":"@eln",
-        "PID[pid]/setpoint/@units":"@eln"
+        "PID_CONTROLLER[pid_controller]/setpoint/@units":"@eln"
       },
       "cryostat":null,
       "drain_current_ammeter":{
@@ -232,7 +232,7 @@
         "actuation_target":"@eln",
         "type":"@eln",
         "PID_CONTROLLER[pid_controller]/setpoint":"@eln",
-        "PID[pid]/setpoint/@units":"@eln"
+        "PID_CONTROLLER[pid_controller]/setpoint/@units":"@eln"
       }
     },
     "pressure_gauge":{

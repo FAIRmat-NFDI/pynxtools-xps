@@ -504,20 +504,6 @@ class XPSReader(MultiFormatReader):
             return self._get_process_sequence_index(key, cast(ParsedSpectrum, spectrum))
         return super().get_attr(key, path)
 
-    def get_eln_data(self, key: str, path: str) -> Any:
-        """
-        Return the ELN value for an ``@eln`` token in the config file.
-
-        Only exact keys are used: first the key for this entry, then the key
-        for all entries. pynxtools would also find values by their instance
-        names, which the XPS config files are not ready for yet.
-        """
-        lookup = path or key
-        if lookup in self.eln_data:
-            return self.eln_data[lookup]
-        # The value for all entries: "/ENTRY[entry_1]/title" -> "/ENTRY/title".
-        return self.eln_data.get(re.sub(r"^/ENTRY\[[^\]]+\]", "/ENTRY", lookup))
-
     def get_data_dims(self, key: str, path: str) -> list[str]:
         """
         Returns the dimensions of the data from the given path.

@@ -93,14 +93,18 @@ def test_atom_types_from_formulas(eln_data, expected):
         pytest.param("/ENTRY[scan_1]/SAMPLE[sample]/name", "only scan_1", id="entry"),
         # Without one, the value for all entries is used.
         pytest.param("/ENTRY[scan_2]/SAMPLE[sample]/name", "all scans", id="all"),
-        # The ELN key "/ENTRY/instrument/name" has the same instance names,
-        # but not the same key. pynxtools would find it by the instance
-        # names, but the XPS config files are not ready for that yet.
-        pytest.param("/ENTRY[scan_1]/INSTRUMENT[instrument]/name", None, id="names"),
+        # The ELN key "/ENTRY/instrument/name" is not the same key, but it has
+        # the same instance names ("instrument", "name"), so it is found too.
+        pytest.param(
+            "/ENTRY[scan_1]/INSTRUMENT[instrument]/name", "XPS lab", id="names"
+        ),
     ],
 )
-def test_eln_lookup_uses_exact_keys(key, expected):
-    """The XPS reader only finds ELN values under the exact key."""
+def test_eln_lookup(key, expected):
+    """
+    The XPS reader uses the ELN lookup of pynxtools: first the exact key,
+    then the key for all entries, then a key with the same instance names.
+    """
     reader = XPSReader()
     reader.eln_data = {
         "/ENTRY[scan_1]/SAMPLE[sample]/name": "only scan_1",

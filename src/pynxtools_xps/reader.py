@@ -20,7 +20,6 @@ file into mpes nxdl (NeXus Definition Language) template.
 """
 
 import copy
-import datetime
 import re
 from collections.abc import Callable, Iterable
 from importlib.resources import files
@@ -32,7 +31,6 @@ import xarray as xr
 from pynxtools.dataconverter.helpers import extract_atom_types
 from pynxtools.dataconverter.readers.multi.reader import MultiFormatReader
 from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
-from pynxtools.dataconverter.readers.utils import parse_yml
 from pynxtools.dataconverter.template import Template
 
 from pynxtools_xps.logging import _logger
@@ -64,8 +62,9 @@ _PROCESS_ORDER: list[tuple[str, Any]] = [
     ),
 ]
 
+# How the keys of the ELN file are renamed, e.g. "sample" becomes
+# "SAMPLE[sample]". pynxtools also turns "unit" into "@units".
 _CONVERT_DICT = {
-    "unit": "@units",
     "version": "@version",
     "user": "USER[user]",
     "instrument": "INSTRUMENT[instrument]",
@@ -81,8 +80,6 @@ _CONVERT_DICT = {
     "sample": "SAMPLE[sample]",
     "substance": "SUBSTANCE[substance]",
 }
-
-_REPLACE_NESTED: dict[str, str] = {}
 
 
 def _concatenate_values(value1: Any, value2: Any) -> Any:
@@ -288,6 +285,8 @@ class XPSReader(MultiFormatReader):
         if parser.config_file
     }
 
+    CONVERT_DICT = _CONVERT_DICT
+
     def __init__(self, config_file: str | None = None, *args, **kwargs):
         super().__init__(config_file, *args, **kwargs)
 
@@ -308,77 +307,6 @@ class XPSReader(MultiFormatReader):
             extensions, key=lambda ext: ext == ".txt"
         ) + list(self.extensions)
 
-    def handle_eln_file(self, file_path: str) -> dict[str, Any]:
-        """
-        Loads ELN file and handles specific cases.
-        """
-
-        def _combine_and_unique_string(string: str, elements: list[str]) -> str:
-            """
-            Combines a comma-separated string and a list into a single string with unique elements.
-
-            Args:
-                string (str): A comma-separated string.
-                elements (list): A list of elements to combine with the string.
-
-            Returns:
-                str: A comma-separated string with unique elements.
-            """
-            existing_elements = [
-                item.strip() for item in string.split(",") if item.strip()
-            ]
-            combined_elements = list(set(existing_elements + elements))
-            combined_elements.sort()
-            return ", ".join(combined_elements)
-
-        eln_data = parse_yml(
-            file_path,
-            convert_dict=_CONVERT_DICT,
-            replace_nested=_REPLACE_NESTED,
-            parent_key="/ENTRY",
-        )
-
-        # replace paths for entry-specific ELN data
-        pattern = re.compile(r"(/ENTRY)/ENTRY(\[[^\]]+\])")
-
-        formula_keys = ("molecular_formula_hill", "chemical_formula")
-
-        initial_eln_keys = list(eln_data.keys())
-
-        for key, value in eln_data.copy().items():
-            new_key = pattern.sub(r"\1\2", key)
-
-            # Parse substance/molecular_formula_hill and chemical_formula into atom_types
-            for form_key in formula_keys:
-                if form_key in key:
-                    atom_types = list(extract_atom_types(value))
-
-                    if atom_types:
-                        modified_key = re.sub(r"SUBSTANCE\[.*?\]/", "", key)
-                        modified_key = modified_key.replace(form_key, "atom_types")
-
-                        if modified_key not in initial_eln_keys:
-                            if modified_key not in self.eln_data:
-                                self.eln_data[modified_key] = ", ".join(atom_types)
-                            else:
-                                self.eln_data[modified_key] = (
-                                    _combine_and_unique_string(
-                                        self.eln_data[modified_key], atom_types
-                                    )
-                                )
-                        else:
-                            _logger.info(
-                                f"{key} from ELN was not parsed to 'atom_types' because "
-                                f"{modified_key} already exists."
-                            )
-
-            if isinstance(value, datetime.datetime):
-                eln_data[key] = value.isoformat()
-
-            self.eln_data[new_key] = eln_data.pop(key)
-
-        return {}
-
     def setup_template(self) -> dict[str, Any]:
         """
         Setups the initial data in the template.
@@ -396,10 +324,48 @@ class XPSReader(MultiFormatReader):
         """
         Do postprocessing after all files and the config file are read .
         """
+        self._add_atom_types()
         self._attach_time_zones()
 
         # TODO: make processing of multiple entities robust
         # self.process_multiple_entities()
+
+    def _add_atom_types(self) -> None:
+        """Write the elements of each chemical formula in the ELN as atom types.
+
+        For example, the ELN value
+        ``/ENTRY/SAMPLE[sample]/SUBSTANCE[substance]/molecular_formula_hill: "Fe2O3"``
+        gives ``/ENTRY/SAMPLE[sample]/atom_types: "Fe, O"``. Several formulas in
+        one sample give one list with the elements of all of them, in
+        alphabetical order. If the ELN already gives ``atom_types``, that value
+        is kept.
+        """
+        given_keys = set(self.eln_data)
+        for key, value in list(self.eln_data.items()):
+            for formula_key in ("molecular_formula_hill", "chemical_formula"):
+                if not key.endswith(formula_key):
+                    continue
+                atom_types = extract_atom_types(value)
+                if not atom_types:
+                    continue
+                atom_types_key = re.sub(r"SUBSTANCE\[.*?\]/", "", key)
+                atom_types_key = atom_types_key.replace(formula_key, "atom_types")
+                if atom_types_key in given_keys:
+                    _logger.info(
+                        f"{key} from ELN was not parsed to 'atom_types' because "
+                        f"{atom_types_key} already exists."
+                    )
+                    continue
+                if atom_types_key not in self.eln_data:
+                    # One formula: the elements in Hill order, e.g. "C, H, O".
+                    self.eln_data[atom_types_key] = ", ".join(atom_types)
+                    continue
+                # More formulas: all elements once, in alphabetical order.
+                known = self.eln_data[atom_types_key].split(",")
+                elements = {item.strip() for item in known if item.strip()}
+                self.eln_data[atom_types_key] = ", ".join(
+                    sorted(elements | set(atom_types))
+                )
 
     def _attach_time_zones(self) -> None:
         """Give timestamps that came without a time zone the ELN's `timezone`.
@@ -541,21 +507,17 @@ class XPSReader(MultiFormatReader):
 
     def get_eln_data(self, key: str, path: str) -> Any:
         """
-        Returns data from the given eln path.
-        Gives preference to ELN data for a given entry before searching
-        the ELN data for all entries.
-        Returns None if the path does not exist.
-        """
-        if key in self.eln_data:
-            return self.eln_data.get(key)
+        Return the ELN value for an ``@eln`` token in the config file.
 
-        else:
-            # check for similar key with generic /ENTRY/
-            pattern = re.compile(r"(/ENTRY)\[[^\]]+\]")
-            modified_key = pattern.sub(r"\1", key)
-            if modified_key in self.eln_data:
-                return self.eln_data.get(modified_key)
-        return
+        Only exact keys are used: first the key for this entry, then the key
+        for all entries. pynxtools would also find values by their instance
+        names, which the XPS config files are not ready for yet.
+        """
+        lookup = path or key
+        if lookup in self.eln_data:
+            return self.eln_data[lookup]
+        # The value for all entries: "/ENTRY[entry_1]/title" -> "/ENTRY/title".
+        return self.eln_data.get(re.sub(r"^/ENTRY\[[^\]]+\]", "/ENTRY", lookup))
 
     def get_data_dims(self, key: str, path: str) -> list[str]:
         """

@@ -21,32 +21,7 @@ Numeric helper functions
 from typing import Any
 
 import numpy as np
-import pint
-from pynxtools.units import ureg
 from scipy.interpolate import interp1d
-
-from pynxtools_xps.logging import _logger
-
-
-def check_units(template_path: str, unit: str) -> None:
-    """
-    Check that the unit is a valid pint unit.
-
-    Args:
-        template_path (str): Path of a Template object.
-        unit (str): String representation of a unit.
-
-    """
-    error_txt = f"Invalid unit '{unit}' at path: {template_path}"
-
-    if unit is not None:
-        error_txt = f"Invalid unit '{unit}' at path: {template_path}"
-        try:
-            ureg.Unit(unit)
-        except pint.errors.UndefinedUnitError as pint_err:
-            raise pint.errors.UndefinedUnitError(error_txt) from pint_err
-        except TypeError as type_err:
-            _logger.warning(f"WARNING: {error_txt}")
 
 
 def safe_arange_with_edges(start: float, stop: float, step: float) -> np.ndarray:

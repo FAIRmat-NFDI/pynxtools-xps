@@ -20,6 +20,7 @@
 from pathlib import Path
 
 import numpy as np
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.parsers.specs.sle.parser import SPECSSLEParser
 
@@ -38,7 +39,7 @@ def _spectrum(n_energies: int, transmission: np.ndarray | None) -> dict:
 def test_file_without_transmission_function_gets_none():
     """No transmission function is invented (it used to be all ones)."""
     parser = SPECSSLEParser()
-    parser.parse(SLE_FILE)  # this file has no transmission data
+    parser.parse(FileProbe.from_path(SLE_FILE))  # this file has no transmission data
 
     for spectrum in parser._data.values():
         assert spectrum.metadata.get("transmission_function/relative_intensity") is None

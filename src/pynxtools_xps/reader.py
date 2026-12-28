@@ -23,6 +23,7 @@ import copy
 import datetime
 import re
 from collections.abc import Callable, Iterable
+from importlib.resources import files
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,6 +31,7 @@ import numpy as np
 import xarray as xr
 from pynxtools.dataconverter.helpers import extract_atom_types
 from pynxtools.dataconverter.readers.multi.reader import MultiFormatReader
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
 from pynxtools.dataconverter.readers.utils import parse_yml
 from pynxtools.dataconverter.template import Template
 
@@ -48,7 +50,7 @@ from pynxtools_xps.parsers import (
     VamasParser,
     VamasResultParser,
 )
-from pynxtools_xps.parsers.base import ParsedSpectrum, _XPSMetadataParser, _XPSParser
+from pynxtools_xps.parsers.base import ParsedSpectrum
 
 _PROCESS_ORDER: list[tuple[str, Any]] = [
     (
@@ -257,29 +259,6 @@ def _check_multiple_extensions(
     return len(extensions) > 1
 
 
-def _collect_supported_extensions(
-    parser_classes: Iterable[type],
-) -> list[str]:
-    """
-    Collect unique supported_file_extensions from the given parser classes,
-    preserving first occurrence order.
-    """
-    seen: set[str] = set()
-    extensions: list[str] = []
-
-    for parser in parser_classes:
-        for ext in getattr(parser, "supported_file_extensions", []):
-            if ext not in seen:
-                seen.add(ext)
-                extensions.append(ext)
-
-    # ".txt" comes last because of the processing_order
-    if ".txt" in extensions:
-        extensions = [ext for ext in extensions if ext != ".txt"] + [".txt"]
-
-    return extensions
-
-
 class XPSReader(MultiFormatReader):
     """Reader for XPS."""
 
@@ -288,10 +267,7 @@ class XPSReader(MultiFormatReader):
         "NXxps",
     ]
 
-    reader_dir: Path = Path(__file__).parent
-    config_file: str | Path | None = reader_dir.joinpath("config", "template.json")
-
-    parsers: list[type[_XPSParser]] = [
+    file_parsers = [
         PHIParser,
         ScientaHDF5Parser,
         ScientaIgorParser,
@@ -301,25 +277,19 @@ class XPSReader(MultiFormatReader):
         SPECSXYParser,
         VamasExportParser,
         VamasParser,
-    ]
-
-    metadata_parsers: list[type[_XPSMetadataParser]] = [
         VamasResultParser,
     ]
 
-    supported_file_extensions: list[str] = _collect_supported_extensions(parsers)
-    supported_metadata_file_extensions: list[str] = _collect_supported_extensions(
-        metadata_parsers
-    )
+    # The config file for the files of each parser, from pynxtools_xps/config.
+    # A config file given by the user is used instead.
+    parser_configs = {
+        parser: files("pynxtools_xps") / "config" / parser.config_file
+        for parser in file_parsers
+        if parser.config_file
+    }
 
     def __init__(self, config_file: str | None = None, *args, **kwargs):
         super().__init__(config_file, *args, **kwargs)
-
-        self._parsed_datasets: list[dict[str, ParsedSpectrum]] = []
-        self.parsed_data: dict[str, ParsedSpectrum] = {}
-        self._active_parsers: list[_XPSParser] = []
-        self._pending_metadata: list[_XPSMetadataParser] = []
-        self.eln_data: dict[str, Any] = {}
 
         self.extensions = {
             ".yml": self.handle_eln_file,
@@ -327,36 +297,16 @@ class XPSReader(MultiFormatReader):
             ".json": self.set_config_file,
         }
 
-        self.processing_order: list[str] = (
-            XPSReader.supported_file_extensions
-            + XPSReader.supported_metadata_file_extensions
-            + list(self.extensions.keys())
+        # The files are read in this order. ".txt" files come last, so that
+        # their values win when the entries of several files are combined.
+        extensions = dict.fromkeys(
+            ext
+            for parser in self.file_parsers
+            for ext in parser.supported_file_extensions
         )
-
-        for ext in (
-            XPSReader.supported_file_extensions
-            + XPSReader.supported_metadata_file_extensions
-        ):
-            self.extensions[ext] = self.handle_data_file
-
-    def set_config_file(
-        self, file_path: str | Path | None, replace: bool = True
-    ) -> dict[str, Any]:
-        if not file_path:
-            return {}
-
-        if replace:
-            if self.config_file is not None:
-                if file_path != self.config_file:
-                    _logger.info(
-                        f"Config file already set. Replaced by the new file {file_path}."
-                    )
-            self.config_file = file_path
-        else:
-            if self.config_file is None:
-                self.config_file = file_path
-
-        return {}
+        self.processing_order: list[str] = sorted(
+            extensions, key=lambda ext: ext == ".txt"
+        ) + list(self.extensions)
 
     def handle_eln_file(self, file_path: str) -> dict[str, Any]:
         """
@@ -429,85 +379,6 @@ class XPSReader(MultiFormatReader):
 
         return {}
 
-    def handle_data_file(self, file_path: str) -> dict[str, Any]:
-        """Dispatch *file_path* to the matching primary or metadata parser."""
-        file = Path(file_path)
-
-        primary_matches = [P for P in self.parsers if P.is_mainfile(file)]
-        metadata_matches = [M for M in self.metadata_parsers if M.is_mainfile(file)]
-
-        if primary_matches and metadata_matches:
-            raise ValueError(
-                f"File '{file.name}' matches both primary and metadata parsers."
-            )
-
-        if not primary_matches and not metadata_matches:
-            reasons = [
-                f"  - {P.__name__}: {P.match_failure_reason(file)}"
-                for P in (*self.parsers, *self.metadata_parsers)
-            ]
-            _logger.warning(
-                "No parser matches file: %s\n%s", file_path, "\n".join(reasons)
-            )
-            return {}
-
-        if primary_matches:
-            if len(primary_matches) > 1:
-                raise ValueError(
-                    f"Ambiguous file format: {len(primary_matches)} parsers match "
-                    f"'{file.name}'."
-                )
-            parser = primary_matches[0]()
-            parser.parse(file_path, **(self.kwargs or {}))
-
-            config_file = parser.config_file
-            if isinstance(config_file, dict):
-                config_file = config_file.get(file.suffix)
-            self.set_config_file(
-                XPSReader.reader_dir.joinpath("config", config_file),
-                replace=False,
-            )
-
-            data = parser.data
-            self._parsed_datasets += [data]
-            self._active_parsers.append(parser)
-
-            # Apply any metadata parsers that were waiting for a compatible parser
-            still_pending: list[_XPSMetadataParser] = []
-            for m_parser in self._pending_metadata:
-                if m_parser.__class__.supports_parser(parser):
-                    m_parser.update_main_file_data(data)
-                else:
-                    still_pending.append(m_parser)
-            self._pending_metadata = still_pending
-
-        else:
-            if len(metadata_matches) > 1:
-                raise ValueError(
-                    f"Ambiguous metadata format: multiple parsers match '{file.name}'."
-                )
-            m_parser = metadata_matches[0]()
-            m_parser.parse(file_path, **(self.kwargs or {}))
-
-            attached = False
-            for parser in self._active_parsers:
-                if m_parser.__class__.supports_parser(parser):
-                    m_parser.update_main_file_data(parser.data)
-                    attached = True
-
-            if not attached:
-                self._pending_metadata.append(m_parser)
-
-        return {}
-
-    def get_entry_names(self) -> list[str]:
-        """
-        Returns a list of entry names which should be constructed from the data.
-        Defaults to creating a single entry named "entry".
-        """
-        entries = list(getattr(self, "parsed_data", {}).keys())
-        return entries or ["entry"]
-
     def setup_template(self) -> dict[str, Any]:
         """
         Setups the initial data in the template.
@@ -525,7 +396,6 @@ class XPSReader(MultiFormatReader):
         """
         Do postprocessing after all files and the config file are read .
         """
-        self._combine_datasets()
         self._attach_time_zones()
 
         # TODO: make processing of multiple entities robust
@@ -539,46 +409,23 @@ class XPSReader(MultiFormatReader):
         converting machine is assumed, with a warning.
         """
         timezone = self.eln_data.pop("/ENTRY/timezone", None)
-        for spectrum in self.parsed_data.values():
+        for spectrum in self.parsed.values():
             for key, value in spectrum.metadata.items():
                 if key.endswith("time_stamp") and isinstance(value, str):
                     spectrum.metadata[key] = attach_time_zone(value, timezone)
 
-    def _combine_datasets(self) -> None:
-        """Merge all per-parser datasets into ``self.parsed_spectra``.
+    def combine_entries(self, name: str, entries: list[ParsedData]) -> ParsedData:
+        """Combine the spectra of one entry that come from several files.
 
-        Finds entry names that appear in more than one parser output
-        (``common_entries``).
-
-        - common entries + ``overwrite_keys``: build one ``ParsedSpectrum``
-          by overwriting ``data``, ``raw``, and ``metadata`` in order.
-        - common entries + not ``overwrite_keys``: concatenate ``data``/``raw``
-          along the ``"scan"`` dimension; accumulate metadata values as lists.
-        - All non-common entries are added to ``self.parsed_spectra`` as-is.
+        - With ``overwrite_keys``: build one ``ParsedSpectrum`` by
+          overwriting ``data``, ``raw``, and ``metadata`` in order.
+        - Without: concatenate ``data``/``raw`` along the ``"scan"``
+          dimension, and collect the metadata values in lists.
         """
-        entry_to_indices: dict[str, list[int]] = {}
-        for i, d in enumerate(self._parsed_datasets):
-            for entry_name in d:
-                entry_to_indices.setdefault(entry_name, []).append(i)
-
-        common_entries = {
-            e for e, indices in entry_to_indices.items() if len(indices) > 1
-        }
-
-        if common_entries:
-            for entry in common_entries:
-                spectra = [
-                    self._parsed_datasets[i][entry] for i in entry_to_indices[entry]
-                ]
-                if self.overwrite_keys:
-                    self.parsed_data[entry] = _merge_spectra(spectra)
-                else:
-                    self.parsed_data[entry] = _concatenate_spectra(spectra)
-
-        for d in self._parsed_datasets:
-            for entry, spectrum in d.items():
-                if entry not in common_entries:
-                    self.parsed_data[entry] = spectrum
+        spectra = cast(list[ParsedSpectrum], entries)
+        if self.overwrite_keys:
+            return _merge_spectra(spectra)
+        return _concatenate_spectra(spectra)
 
     def _get_analyzer_names(self) -> list[str]:
         """
@@ -605,7 +452,7 @@ class XPSReader(MultiFormatReader):
         detectors: list[str] = []
 
         try:
-            for spectrum in self.parsed_data.values():
+            for spectrum in self.parsed.values():
                 if isinstance(spectrum, ParsedSpectrum) and spectrum.raw is not None:
                     n_channels = spectrum.raw.sizes.get("channel", 0)
                     for i in range(n_channels):
@@ -665,26 +512,6 @@ class XPSReader(MultiFormatReader):
                         self.config_dict[modified_key] = modified_value
                         del self.config_dict[config_key]
 
-    def _search_metadata(self, metadata: dict[str, Any], path: str) -> Any:
-        """Suffix-match ``path`` in a flat metadata dict.
-
-        Tries an exact key match first, then falls back to any key ending with
-        ``"/" + path``.  Returns ``None`` when the value is empty/missing.
-        """
-        _sentinel = object()
-        value = metadata.get(path, _sentinel)
-        if value is _sentinel:
-            value = next(
-                (v for k, v in metadata.items() if k.endswith(f"/{path}")), None
-            )
-        if (
-            value is None
-            or str(value) in {"None", ""}
-            or (isinstance(value, list) and all(v == "" for v in value))
-        ):
-            return None
-        return value.isoformat() if isinstance(value, datetime.datetime) else value
-
     def _get_process_sequence_index(
         self, key: str, spectrum: "ParsedSpectrum"
     ) -> int | None:
@@ -705,14 +532,12 @@ class XPSReader(MultiFormatReader):
 
     def get_attr(self, key: str, path: str) -> Any:
         """Return metadata stored in the parsed spectrum for the current entry."""
-        spectrum: ParsedSpectrum | None = self.parsed_data.get(
-            self.callbacks.entry_name
-        )
+        spectrum = self.current_parsed_entry()
         if spectrum is None:
             return None
         if path == "sequence_index":
-            return self._get_process_sequence_index(key, spectrum)
-        return self._search_metadata(spectrum.metadata, path)
+            return self._get_process_sequence_index(key, cast(ParsedSpectrum, spectrum))
+        return super().get_attr(key, path)
 
     def get_eln_data(self, key: str, path: str) -> Any:
         """
@@ -736,8 +561,7 @@ class XPSReader(MultiFormatReader):
         """
         Returns the dimensions of the data from the given path.
         """
-        entry = self.callbacks.entry_name
-        spectrum: ParsedSpectrum | None = self.parsed_data.get(entry)
+        spectrum = cast(ParsedSpectrum | None, self.current_parsed_entry())
 
         if spectrum is None:
             return []
@@ -846,8 +670,7 @@ class XPSReader(MultiFormatReader):
             ),
         }
 
-        entry = self.callbacks.entry_name
-        spectrum: ParsedSpectrum | None = self.parsed_data.get(entry)
+        spectrum = cast(ParsedSpectrum | None, self.current_parsed_entry())
         if spectrum is None:
             return None
 
@@ -861,15 +684,13 @@ class XPSReader(MultiFormatReader):
 
         if path.endswith(".unit"):
             channel = path[: -len(".unit")]
-            return self._search_metadata(spectrum.metadata, f"{channel}/@units")
+            return spectrum.get_metadata(f"{channel}/@units")
 
         if path.endswith((".external", ".external_unit")):
             channel = path.split(".external", maxsplit=1)[0]
             if path.endswith("_unit"):
-                return self._search_metadata(
-                    spectrum.metadata, f"external_{channel}/@units"
-                )
-            value = self._search_metadata(spectrum.metadata, f"external_{channel}")
+                return spectrum.get_metadata(f"external_{channel}/@units")
+            value = spectrum.get_metadata(f"external_{channel}")
             return np.array(value) if value is not None else None
 
         # default: coordinate lookup
@@ -931,9 +752,7 @@ class XPSReader(MultiFormatReader):
     ) -> dict:
         self.overwrite_keys = _check_multiple_extensions(file_paths)
 
-        self.set_config_file(kwargs.get("config_file", self.config_file))
-
-        template = super().read(template, file_paths, objects, suppress_warning=True)
+        template = super().read(template, file_paths, objects, **kwargs)
         self.set_nxdata_defaults(template)
 
         final_template = Template()

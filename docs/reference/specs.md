@@ -29,9 +29,21 @@ Example data is available in the
 pynx convert --params-file params.yaml
 ```
 
-The `params.yaml` file supports a `remove_align` keyword specific to the SLE parser.
-Setting it to `true` removes alignment spectra acquired during the experiment, which can
-considerably speed up conversion for large files.
+You can change how the SLE parser reads a file with two options. The option
+`remove_align` is `true` by default, so the parser leaves out the alignment spectra that
+were measured during the experiment. This can make the conversion of large files much
+faster. The option `sum_channels` is `false` by default. If you set it to `true`, the
+parser adds up the data of all detector channels into one spectrum.
+
+You set these options in the `parser-options` section of the `params.yaml` file:
+
+```yaml
+dataconverter:
+  parser-options:
+    remove_align: true
+```
+
+On the command line, you give the same option with `--parser-option remove_align=true`.
 
 ## .xml data
 
@@ -50,6 +62,12 @@ Example data is available in the
 ```console
 pynx convert MgFe2O4.xy eln_data_xy.yaml --reader xps --nxdl NXxps --output MgFe2O4.nxs
 ```
+
+The XY parser has two options for files that are written in a slightly different way.
+The option `commentprefix` is the text at the start of each comment line, `#` by default.
+The option `n_headerlines` is the number of header lines in each data block, `14` by
+default. You set them in the same way as the SLE options, in the `parser-options` section
+of a params file or with `--parser-option <name>=<value>` on the command line.
 
 ## Further reading
 

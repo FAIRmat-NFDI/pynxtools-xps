@@ -22,11 +22,13 @@ import itertools
 import operator
 import re
 from abc import abstractmethod
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.mapping import convert_pascal_to_snake
 from pynxtools_xps.numerics import (
@@ -115,7 +117,7 @@ class _TextParser(_XPSParser):
         self.n_headerlines: int = 7
         self.uniform_energy_steps: bool = True
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Parse the file into a list of dictionaries.
 
@@ -132,7 +134,10 @@ class _TextParser(_XPSParser):
             Number of header lines in each data block.
 
         """
-        self.n_headerlines = kwargs.pop("n_headerlines", self.n_headerlines)
+        file = probe.path
+        n_headerlines = kwargs.pop("n_headerlines", None)
+        if n_headerlines is not None:
+            self.n_headerlines = int(n_headerlines)
         self.uniform_energy_steps = kwargs.pop(
             "uniform_energy_steps",
             self.uniform_energy_steps,
@@ -142,6 +147,7 @@ class _TextParser(_XPSParser):
         blocks = self._parse_blocks()
 
         self._flat_spectra = self._build_list_of_dicts(blocks)
+        return self._data
 
     def _read_lines(self, file):
         """
@@ -212,10 +218,11 @@ class _TextParserRows(_TextParser):
         super().__init__()
         self.n_headerlines: int = 7
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for CasaXPS VAMAS text exports in rows layout)."""
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
                 first = f.readline()
             # Rows format: "Characteristic Energy eV\t<float>\tAcquisition Time s\t..."
             return "Characteristic Energy eV" in first and "Acquisition Time s" in first
@@ -358,10 +365,11 @@ class _TextParserColumns(_TextParser):
         super().__init__()
         self.n_headerlines = 8
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for CasaXPS VAMAS text exports in columns layout)."""
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
                 first = f.readline()
             # Columns format: "Cycle N:GroupName:SpectrumType\t..."
             if first.startswith("Cycle ") and ":" in first:
@@ -567,6 +575,17 @@ class _TextParserColumns(_TextParser):
         return spectra
 
 
+@dataclass
+class VamasExportOptions:
+    """The options of the parser for CasaXPS text exports."""
+
+    # The number of header lines in each data block. None uses the number of
+    # the export layout: 7 for rows of tables, 8 for columns of tables.
+    n_headerlines: int | None = None
+    # Interpolate the spectra so that the energy steps are all the same.
+    uniform_energy_steps: bool = True
+
+
 class VamasExportParser(_XPSParser):
     """
     Parser for ASCII files exported from CasaXPS (from Vamas).
@@ -579,6 +598,8 @@ class VamasExportParser(_XPSParser):
     config_file: ClassVar[str] = "config_vms.json"
     supported_vendor: ClassVar[VendorType | None] = "various"
     supported_file_extensions: ClassVar[tuple[str, ...]] = (".txt",)
+
+    options_schema = VamasExportOptions
 
     _SUB_PARSERS: ClassVar[tuple[type[_TextParser], ...]] = (
         _TextParserRows,
@@ -595,11 +616,12 @@ class VamasExportParser(_XPSParser):
         }
     )
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True if any txt export variant recognizes the file."""
-        return any(cls().matches_file(file) for cls in self._SUB_PARSERS)
+        return any(sub.matches_file(probe) for sub in cls._SUB_PARSERS)
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Parse the CasaXPS text export and populate ``self._data``.
 
@@ -620,13 +642,14 @@ class VamasExportParser(_XPSParser):
             If True, spectra are interpolated to have uniform energy steps.
 
         """
+        file = probe.path
         for sub_parser_cls in self._SUB_PARSERS:
             sub_parser = sub_parser_cls()
-            if sub_parser.matches_file(file):
-                sub_parser._parse(file, **kwargs)
+            if sub_parser.matches_file(probe):
+                sub_parser._parse(probe, **kwargs)
                 self._flat_spectra = sub_parser._flat_spectra
                 self._build_parsed_spectra()
-                return
+                return self._data
         raise ValueError(
             f"{self.__class__.__name__}: no sub parser matched file '{file}'"
         )

@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 from pynxtools import logger as pynx_logger
 from pynxtools.dataconverter.convert import get_reader
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 from pynxtools.dataconverter.template import Template
 
 from pynxtools_xps.mapping import attach_time_zone
@@ -137,7 +138,7 @@ def _parse_regular_vms(tmp_path, month: str):
     vms_file.write_text("\n".join(lines) + "\n")
 
     parser = VamasParser()
-    parser.parse(vms_file)
+    parser.parse(FileProbe.from_path(vms_file))
     return next(iter(parser._data.values())).metadata
 
 
@@ -164,7 +165,7 @@ def test_vamas_date_of_zeros_is_left_out_quietly(tmp_path, pynx_caplog):
 
     parser = VamasParser()
     with pynx_caplog.at_level(logging.WARNING):
-        parser.parse(vms_file)
+        parser.parse(FileProbe.from_path(vms_file))
     metadata = next(iter(parser._data.values())).metadata
     assert metadata.get("time_stamp") is None
     assert pynx_caplog.text == ""

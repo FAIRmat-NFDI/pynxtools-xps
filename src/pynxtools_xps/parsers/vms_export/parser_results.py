@@ -20,15 +20,17 @@ Metadata parser for reading result files from CasaXPS CSV export (from Vamas).
 
 import csv
 import re
-from pathlib import Path
 from typing import Any, ClassVar
+
+from pynxtools.dataconverter.readers.parsers.file_parser import FileParser
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.parsers.base import (
     ParsedSpectrum,
     VendorType,
     _construct_entry_name,
     _XPSMetadataParser,
-    _XPSParser,
 )
 from pynxtools_xps.parsers.vms.parser import VamasParser
 from pynxtools_xps.parsers.vms_export.metadata import _context
@@ -52,30 +54,34 @@ class VamasResultParser(_XPSMetadataParser):
     Sample Identifier, the base-class suffix matching in
     ``_matches_entry`` still aligns the entries correctly.
 
-    Compatible primary parser: ``VamasExportParser``.
+    Compatible primary parser: ``VamasParser``.
     """
 
-    compatible_primary_parser: ClassVar[type[_XPSParser]] = VamasParser
+    role = "metadata"
+    compatible_primary: ClassVar[tuple[type[FileParser], ...]] = (VamasParser,)
     supported_vendor: ClassVar[VendorType | None] = "various"
     supported_file_extensions: ClassVar[tuple[str, ...]] = (".csv",)
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for CasaXPS quantification CSV exports."""
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
                 head = f.read(2048)
             return "Goodness of Fit" in head
         except Exception:
             return False
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """Parse quantification CSV and populate ``self._data``."""
+        file = probe.path
         with open(file) as f:
             all_rows = list(csv.reader(f, delimiter="\t"))
 
         table1_rows = self._parse_table1(all_rows)
         compact_rows = self._parse_compact_table(all_rows, n_expected=len(table1_rows))
         self._build_entries(table1_rows, compact_rows)
+        return self._data
 
     def _parse_table1(self, all_rows: list[list[str]]) -> list[dict[str, Any]]:
         """Extract ordered component data from Table 1.
@@ -226,9 +232,9 @@ class VamasResultParser(_XPSMetadataParser):
                 data=None, raw=None, metadata=metadata
             )
 
-    def update_main_file_data(self, main_file_data: dict[str, ParsedSpectrum]) -> None:
+    def add_metadata_to(self, entries: dict[str, ParsedData]) -> None:
         """
-        Merge ``self._data`` metadata into matching entries of *main_file_data*.
+        Merge ``self._data`` metadata into matching entries of *entries*.
 
         For each spectrum, the method searches its ``metadata`` for keys that
         match the pattern ``component{N}/name``.  When a component name matches
@@ -238,7 +244,7 @@ class VamasResultParser(_XPSMetadataParser):
         the path ``component{N}/{field}``.
 
         Args:
-            main_file_data: Mapping from NeXus entry name to ``ParsedSpectrum``,
+            entries: Mapping from NeXus entry name to ``ParsedSpectrum``,
                 as produced by the compatible primary parser.
         """
         if not self._data:
@@ -252,7 +258,7 @@ class VamasResultParser(_XPSMetadataParser):
             "raw_area",
         }
         for meta_entry, meta_spectrum in self._data.items():
-            for main_entry, main_spectrum in main_file_data.items():
+            for main_entry, main_spectrum in entries.items():
                 if self._matches_entry(meta_entry, main_entry):
                     for key, value in meta_spectrum.metadata.items():
                         field = key.rsplit("/", 1)[

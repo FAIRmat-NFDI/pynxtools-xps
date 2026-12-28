@@ -19,12 +19,13 @@ Parser for reading XPS data from Scienta HDF5 files.
 """
 
 import re
-from pathlib import Path
 from typing import Any, ClassVar
 
 import h5py
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.parsers.base import (
     ParsedSpectrum,
@@ -45,13 +46,14 @@ class ScientaHDF5Parser(_XPSParser):
     )
     _HDF5_MAGIC: ClassVar[bytes] = b"\x89HDF\r\n\x1a\n"
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for Scienta Omicron HDF5 files (vendor root attribute)."""
         try:
-            with open(file, "rb") as f:
-                if f.read(8) != self._HDF5_MAGIC:
+            with open(probe.path, "rb") as f:
+                if f.read(8) != cls._HDF5_MAGIC:
                     return False
-            with h5py.File(file, "r") as hdf:
+            with h5py.File(probe.path, "r") as hdf:
                 return hdf.attrs.get("vendor") == b"Scienta Omicron"
         except Exception:
             return False
@@ -64,7 +66,7 @@ class ScientaHDF5Parser(_XPSParser):
             if k not in self._metadata_exclude_keys and not isinstance(v, np.ndarray)
         }
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Read the HDF5 file into ``self._hdf5_data`` and delegate to
         ``_build_parsed_spectra``.
@@ -74,6 +76,7 @@ class ScientaHDF5Parser(_XPSParser):
         file : Path
             Filepath of the HDF5 file to be read.
         """
+        file = probe.path
 
         # TODO: this shall be removed or refactored into context
         def format_value(key: str, value_str: str) -> Any:
@@ -113,6 +116,7 @@ class ScientaHDF5Parser(_XPSParser):
             self._hdf5_data = recursively_read_group(hdf)
 
         self._build_parsed_spectra()
+        return self._data
 
     def _build_parsed_spectra(self) -> None:
         """

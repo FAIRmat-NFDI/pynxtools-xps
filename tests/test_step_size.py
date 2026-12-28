@@ -23,6 +23,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.numerics import _get_minimal_step, interpolate_arrays
 from pynxtools_xps.parsers.vms.parser import VamasParser
@@ -72,7 +73,7 @@ def test_vamas_regular_axis_keeps_small_steps(tmp_path):
     vms_file.write_text("\n".join(lines) + "\n")
 
     parser = VamasParser()
-    parser.parse(vms_file)
+    parser.parse(FileProbe.from_path(vms_file))
     spectrum = next(iter(parser._data.values()))
     energy = spectrum.data.coords["energy"].values
     assert list(np.diff(energy)) == pytest.approx([0.005] * (len(energy) - 1))
@@ -91,7 +92,7 @@ def test_vamas_regular_axis_is_not_rounded(tmp_path):
     vms_file.write_text("\n".join(lines) + "\n")
 
     parser = VamasParser()
-    parser.parse(vms_file)
+    parser.parse(FileProbe.from_path(vms_file))
     spectrum = next(iter(parser._data.values()))
     energy = spectrum.data.coords["energy"].values
     expected = 136.61234 + 1.0 * np.arange(len(energy))

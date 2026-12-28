@@ -14,11 +14,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""Tests for matches_file() on all XPS parsers."""
+"""
+Tests that each XPS parser recognizes its own files and rejects all others.
 
+pynxtools gives every input file to every parser of the reader and asks:
+"Can you read this file?" These tests check the answers.
+"""
+
+import logging
 from pathlib import Path
 
 import pytest
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
+from pynxtools.dataconverter.readers.parsers.registry import (
+    ParserRegistry,
+    UnsupportedFileError,
+)
 
 from pynxtools_xps.parsers.phi.parser import PHIParser
 from pynxtools_xps.parsers.scienta.igor_parser import (
@@ -35,9 +46,11 @@ from pynxtools_xps.parsers.vms_export.parser_export import VamasExportParser
 from pynxtools_xps.parsers.vms_export.parser_results import VamasResultParser
 from pynxtools_xps.reader import XPSReader
 
+# The folder with the example files of all formats.
 DATA_DIR = Path(__file__).parent / "data"
 
-# True positives: each parser must recognize its own format
+# Pairs of (parser, file) where the parser must say "yes, I can read it".
+# Some formats have two files, e.g. PHI writes .spe and .pro files.
 _POSITIVE_CASES = [
     pytest.param(VamasParser, "vms_regular/regular.vms", id="vamas-vms"),
     pytest.param(
@@ -62,10 +75,13 @@ _POSITIVE_CASES = [
     pytest.param(
         ScientaIgorParser, "scienta_ibw/Ag_0001Ag__001.ibw", id="scienta-igor-wrapper"
     ),
-    # ScientaIgorParserPEAK and ScientaHDF5Parser: no PEAK/HDF5 files in tests/data/
+    # ScientaIgorParserPEAK and ScientaHDF5Parser are missing here,
+    # because there are no PEAK or HDF5 example files in tests/data/.
 ]
 
-# Cross-format rejections: each parser must reject files of a different format
+# Pairs of (parser, file) where the parser must say "no", because the file
+# has another format. The hard cases are files with the same ending, e.g.
+# the two kinds of .txt files (Scienta and CasaXPS export).
 _NEGATIVE_CASES = [
     pytest.param(VamasParser, "specs_xy/MgFe2O4_small.xy", id="vamas-rejects-xy"),
     pytest.param(
@@ -105,98 +121,95 @@ _NEGATIVE_CASES = [
 ]
 
 
+@pytest.fixture
+def pynx_caplog(caplog):
+    """
+    Catch the log messages of pynxtools in a test.
+
+    The pynxtools logger does not pass its messages on to the root logger,
+    so pytest's own caplog does not see them. This fixture connects them.
+    """
+    pynx_logger = logging.getLogger("pynxtools")
+    pynx_logger.addHandler(caplog.handler)
+    try:
+        yield caplog
+    finally:
+        pynx_logger.removeHandler(caplog.handler)
+
+
 @pytest.mark.parametrize("parser_cls, rel_path", _POSITIVE_CASES)
 def test_matches_file_positive(parser_cls, rel_path):
-    """Each parser must recognize its own file format."""
+    """
+    Each parser must say "yes" to a file of its own format.
+
+    A "yes" comes without a reason, because there is nothing to explain.
+    """
     path = DATA_DIR / rel_path
     if not path.exists():
         pytest.skip(f"test file not found: {path}")
-    assert parser_cls().matches_file(path)
+    # FileProbe holds what the parsers look at: the path, the file endings
+    # and the first bytes of the file.
+    result = parser_cls.match(FileProbe.from_path(path))
+    assert result
+    assert result.reason is None
 
 
 @pytest.mark.parametrize("parser_cls, rel_path", _NEGATIVE_CASES)
-def test_matches_file_negative(parser_cls, rel_path):
-    """Each parser must reject files of a different format."""
+def test_matches_file_negative(parser_cls, rel_path, pynx_caplog):
+    """
+    Each parser must say "no" to a file of another format.
+
+    The "no" comes with a reason that names the parser, so a user can see
+    which parser refused the file. Saying "no" must not log a warning:
+    every parser checks every input file, so most answers are "no".
+    """
     path = DATA_DIR / rel_path
     if not path.exists():
         pytest.skip(f"test file not found: {path}")
-    assert not parser_cls().matches_file(path)
+    with pynx_caplog.at_level("WARNING"):
+        result = parser_cls.match(FileProbe.from_path(path))
+    assert not result
+    assert parser_cls.__name__ in result.reason
+    # No warnings were logged.
+    assert pynx_caplog.records == []
 
 
-@pytest.mark.parametrize("parser_cls, rel_path", _NEGATIVE_CASES)
-def test_is_mainfile_rejection_is_silent(parser_cls, rel_path, caplog):
-    """is_mainfile() is probed speculatively against every registered parser,
-    so a rejection must not itself log a warning (see match_failure_reason
-    for on-demand diagnostics instead)."""
-    path = DATA_DIR / rel_path
-    if not path.exists():
-        pytest.skip(f"test file not found: {path}")
-    with caplog.at_level("WARNING"):
-        assert not parser_cls.is_mainfile(path)
-    assert caplog.records == []
+def test_reader_does_not_warn_on_extension_overlap(pynx_caplog):
+    """
+    Each .txt file must go to the right parser, without warnings.
 
-
-def _expected_match_failure_reason(parser_cls, path: Path) -> str:
-    """The exact diagnostic match_failure_reason() must produce for *path*,
-    derived independently from the same public classification the parser
-    uses (extension support), not by re-deriving matches_file()'s verdict."""
-    if not parser_cls.is_extension_supported(path):
-        return parser_cls.file_ext_err_msg(path)
-    return parser_cls.matches_file_warning(path)
-
-
-@pytest.mark.parametrize("parser_cls, rel_path", _NEGATIVE_CASES)
-def test_match_failure_reason_explains_rejection_without_logging(
-    parser_cls, rel_path, caplog
-):
-    """match_failure_reason() gives the same diagnosis as the ValueError raised
-    internally, but as a plain return value, and without logging on its own."""
-    path = DATA_DIR / rel_path
-    if not path.exists():
-        pytest.skip(f"test file not found: {path}")
-    with caplog.at_level("WARNING"):
-        reason = parser_cls.match_failure_reason(path)
-    assert reason == _expected_match_failure_reason(parser_cls, path)
-    assert caplog.records == []
-
-
-@pytest.mark.parametrize("parser_cls, rel_path", _POSITIVE_CASES)
-def test_match_failure_reason_none_on_match(parser_cls, rel_path):
-    """match_failure_reason() returns None whenever matches_file() succeeds."""
-    path = DATA_DIR / rel_path
-    if not path.exists():
-        pytest.skip(f"test file not found: {path}")
-    assert parser_cls.match_failure_reason(path) is None
-
-
-def test_reader_does_not_warn_on_extension_overlap(caplog):
-    """Scienta TXT and CasaXPS/Vamas-export TXT files share the .txt extension,
-    so both parsers are probed for either file. Dispatching a file that one of
-    them matches must not surface the other's rejection as a warning."""
+    Scienta and the CasaXPS export both write .txt files, so both parsers
+    check each .txt file. The registry of pynxtools must pick the parser
+    that says "yes", and the "no" of the other parser must stay quiet.
+    """
     scienta_txt = DATA_DIR / "scienta_txt/Ag_0001.txt"
     vamas_export_txt = DATA_DIR / "vms_txt_export/vms_txt_export.txt"
     for path in (scienta_txt, vamas_export_txt):
         if not path.exists():
             pytest.skip(f"test file not found: {path}")
 
-    with caplog.at_level("WARNING"):
-        XPSReader().handle_data_file(str(scienta_txt))
-        XPSReader().handle_data_file(str(vamas_export_txt))
+    # The registry is what pynxtools uses to pick a parser for each file.
+    registry = ParserRegistry(XPSReader.file_parsers)
+    with pynx_caplog.at_level("WARNING"):
+        assert registry.identify(scienta_txt) is ScientaTXTParser
+        assert registry.identify(vamas_export_txt) is VamasExportParser
 
-    assert caplog.records == []
+    assert pynx_caplog.records == []
 
 
-def test_reader_reports_all_reasons_when_no_parser_matches(tmp_path, caplog):
-    """When no registered parser matches a file, the reader logs one warning
-    that aggregates every parser's individual rejection reason."""
+def test_reader_reports_all_reasons_when_no_parser_matches(tmp_path):
+    """
+    A file that no parser can read must give an error with every reason.
+
+    The error lists each parser with the reason why it said "no", so the
+    user can see why the file was not read.
+    """
+    # A made-up file that is not in any XPS format.
     unmatched_file = tmp_path / "unmatched.foo"
     unmatched_file.write_bytes(b"not a real XPS file")
 
-    with caplog.at_level("WARNING"):
-        XPSReader().handle_data_file(str(unmatched_file))
+    with pytest.raises(UnsupportedFileError) as error:
+        ParserRegistry(XPSReader.file_parsers).identify(unmatched_file)
 
-    assert len(caplog.records) == 1
-    message = caplog.records[0].getMessage()
-    assert "No parser matches file" in message
-    for parser_cls in (*XPSReader.parsers, *XPSReader.metadata_parsers):
-        assert parser_cls.__name__ in message
+    for parser_cls in XPSReader.file_parsers:
+        assert parser_cls.__name__ in str(error.value)

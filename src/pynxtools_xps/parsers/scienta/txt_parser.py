@@ -23,6 +23,8 @@ from typing import ClassVar
 
 import numpy as np
 import xarray as xr
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.parsers.base import (
     ParsedSpectrum,
@@ -48,9 +50,10 @@ class ScientaTXTParser(_XPSParser):
         {"data", "axis_labels", "data_labels", "units"}
     )
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         try:
-            with open(file, encoding="utf-8", errors="ignore") as f:
+            with open(probe.path, encoding="utf-8", errors="ignore") as f:
                 first = f.readline().strip()
                 if first != "[Info]":
                     return False
@@ -78,7 +81,7 @@ class ScientaTXTParser(_XPSParser):
         self.lines: list[str] = []
         self.header = ScientaHeader()
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Parse the file's data and metadata into ``self._data``.
 
@@ -87,9 +90,11 @@ class ScientaTXTParser(_XPSParser):
         file : Path
             Filepath of the TXT file to be read.
         """
+        file = probe.path
         self._read_lines(file)
         self._parse_header()
         self._build_parsed_spectra()
+        return self._data
 
     def _build_parsed_spectra(self) -> None:
         """Iterate regions and populate ``self._data``."""

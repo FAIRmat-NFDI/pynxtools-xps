@@ -19,20 +19,13 @@ Base classes and typed intermediate representations for XPS parsers.
 """
 
 import types
-from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, Union, get_args, get_origin
 
 import xarray as xr
-from pynxtools.dataconverter.readers.parsers.versioning import (
-    VersionRange,
-    VersionTuple,
-    format_version,
-    format_version_ranges,
-    is_version_supported,
-    version_ranges_overlap,
-)
+from pynxtools.dataconverter.readers.parsers.file_parser import FileParser
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.logging import _logger
 
@@ -204,7 +197,7 @@ def _indent(text: str, n: int) -> str:
 
 
 @dataclass
-class ParsedSpectrum:
+class ParsedSpectrum(ParsedData):
     """Typed intermediate representation for one XPS spectrum.
 
     Parsers return ``dict[str, ParsedSpectrum]`` where keys are NeXus entry
@@ -237,9 +230,10 @@ class ParsedSpectrum:
             rest of the parser output.
     """
 
-    data: xr.DataArray | None = None
+    # A ParsedData keeps its arrays in a dict. A spectrum keeps one
+    # xarray.DataArray here instead, and the XPS reader reads it itself.
+    data: xr.DataArray | None = None  # type: ignore[assignment]
     raw: xr.DataArray | None = None
-    metadata: dict[str, Any] = field(default_factory=dict)
 
     def __repr__(self) -> str:
         _BOOKKEEPING_DIMS = frozenset({"cycle", "scan", "channel"})
@@ -333,353 +327,72 @@ class ParsedSpectrum:
                 )
 
 
-class _Parser(ABC):
-    """
-    Abstract base class for all XPS file + metadata parsers.
+class _XPSParser(FileParser):
+    """Base class for all XPS file parsers.
 
-    Subclasses define the structural and semantic rules required to
-    identify and parse a specific XPS file format variant or its metadata.
+    It is a core ``FileParser``: subclasses set ``supported_file_extensions``
+    and implement the class method ``matches_file(probe)`` and
+    ``_parse(probe)``. ``_parse`` fills ``self._data``, a
+    ``dict[str, ParsedSpectrum]`` from NeXus entry names to spectra, and
+    returns it.
 
-    Class Attributes:
-        supported_vendor: String of supported instrument vendor.
-        supported_file_extensions: Tuple of supported file extensions
-            (e.g., (".sle", ".txt")).
-        supported_versions: Tuple of supported version ranges (half-open
-            intervals). If empty, all files are accepted regardless of
-            whether they carry a version. If non-empty, only files whose
-            detected version falls within one of the declared ranges are
-            accepted; files without a version are implicitly rejected.
-
-    ``supported_file_extensions`` must be set by subclasses.
-    ``supported_versions`` can be optionally set for version-aware parsers.
-
-    Subclasses must implement:
-        - matches_file()
-        - _parse()
-
-    """
-
-    supported_vendor: ClassVar[VendorType | None] = None
-    supported_file_extensions: ClassVar[tuple[str, ...]] = ()
-    supported_versions: ClassVar[tuple[VersionRange, ...]] = ()
-
-    @classmethod
-    def file_ext_err_msg(cls, file: Path) -> str:
-        suffix = file.suffix or "<no extension>"
-        allowed = ", ".join(cls.supported_file_extensions) or "<none>"
-
-        return (
-            f"Cannot process file '{file.name}' (detected extension: '{suffix}'). "
-            f"{cls.__name__} supports only the following file extensions: {allowed}."
-        )
-
-    @classmethod
-    def file_version_err_msg(
-        cls,
-        file: str | Path,
-        version: VersionTuple | None,
-    ) -> str:
-
-        path = Path(file)
-        file_name = path.name
-        version_str = format_version(version) if version is not None else "<unknown>"
-
-        supported_str = format_version_ranges(cls.supported_versions)
-
-        if version is None:
-            return (
-                f"File '{file_name}' does not specify a version, "
-                f"but {cls.__name__} requires one. "
-                f"Supported versions: {supported_str}."
-            )
-
-        return (
-            f"File '{file_name}' has version {version_str}, which is not supported by {cls.__name__}. "
-            f"Supported versions: {supported_str}."
-        )
-
-    @classmethod
-    def matches_file_warning(cls, file: str | Path) -> str:
-        path = Path(file)
-        file_name = path.name
-
-        return (
-            f"File '{file_name}' does not match the expected format for {cls.__name__}."
-        )
-
-    @classmethod
-    def is_extension_supported(cls, file: Path) -> bool:
-        suffix = file.suffix.lower()
-        return any(suffix == ext.lower() for ext in cls.supported_file_extensions)
-
-    @classmethod
-    def is_version_supported(
-        cls,
-        version: VersionTuple | None,
-    ) -> bool:
-        return is_version_supported(version, cls.supported_versions)
-
-    @classmethod
-    def is_mainfile(cls, file: str | Path) -> bool:
-        """
-        Check whether this parser supports the given file.
-
-        This performs extension and structural validation
-        without raising exceptions.
-
-        Args:
-            file: Path to the candidate file.
-
-        Returns:
-            True if the file can be parsed by this class, otherwise False.
-        """
-        return cls.match_failure_reason(file) is None
-
-    @classmethod
-    def match_failure_reason(cls, file: str | Path) -> str | None:
-        """
-        Explain why this parser rejects *file*, without raising.
-
-        Used for on-demand diagnostics once every registered parser has
-        rejected a file — `is_mainfile` itself must stay silent, since it
-        is probed speculatively against each candidate parser and a
-        negative result there is the expected outcome for all but one.
-
-        Args:
-            file: Path to the candidate file.
-
-        Returns:
-            The rejection reason, or None if this parser matches the file.
-        """
-        try:
-            parser = cls()
-            parser._is_mainfile(Path(file))
-            return None
-        except ValueError as error:
-            return str(error)
-
-    def __init__(self) -> None:
-        self.file: Path
-        self._data: dict[str, ParsedSpectrum] = {}
-
-    def __repr__(self) -> str:
-        try:
-            file_str = f"{self.file.name}"
-        except AttributeError:
-            file_str = ""
-        n = len(self._data)
-        lines = [f"{self.__class__.__name__}"]
-        lines.append(f"File name: {file_str}")
-        lines.append(f"Number of parsed entries: {n}")
-        lines.append(f"Entries:")
-
-        for entry_name, spectrum in self._data.items():
-            lines.append(f"    '{entry_name}':")
-            lines.append(_indent(repr(spectrum), 8))
-        return "\n".join(lines)
-
-    @property
-    def data(self) -> dict[str, ParsedSpectrum]:
-        """Parsed spectra (or metadata-only entries) keyed by NeXus entry name."""
-        return self._data
-
-    def _is_mainfile(self, file: Path) -> None:
-        """
-        Check whether this parser supports the given file.
-
-        This performs extension, version, and structural validation
-        and raises exceptions.
-
-        Args:
-            file: Path to the candidate file.
-
-        """
-        if not self.is_extension_supported(file):
-            raise ValueError(self.file_ext_err_msg(file))
-
-        version = self.detect_version(file)
-
-        if not self.is_version_supported(version):
-            raise ValueError(self.file_version_err_msg(file, version))
-
-        if not self.matches_file(file):
-            raise ValueError(self.matches_file_warning(file))
-
-    def detect_version(self, file: Path) -> VersionTuple | None:
-        """
-        Detect the version of the given file.
-
-        This method may be overridden by subclasses that extract
-        version information from file headers or metadata.
-
-        Args:
-            file: Path to the file.
-
-        Returns:
-            A version tuple (e.g., (4, 63, 1)) if detected, otherwise None.
-        """
-        return None
-
-    @abstractmethod
-    def matches_file(self, file: Path) -> bool:
-        """
-        Return True if *file* structurally matches this parser's format.
-
-        Implementations must perform positive identification — not just
-        extension checks or negative exclusions. The check should be fast
-        (read at most a few KB), and always catch all exceptions and return
-        False rather than propagating them.
-
-        Args:
-            file: Path to the candidate file.
-
-        Returns:
-            True if the file matches this parser's format, otherwise False.
-        """
-
-    def parse(self, file: str | Path, **kwargs):
-        """
-        Parse the given file and populate the parser's data attribute.
-
-        After parsing, stamp file provenance into every spectrum's metadata.
-
-        Args:
-            file: Path to the file to parse.
-            **kwargs: Additional parser-specific keyword arguments.
-
-        Raises:
-            ValueError: If the file is not supported by this parser.
-        """
-        file = Path(file)
-        self.file = file
-        self._is_mainfile(file)
-        self._parse(file, **kwargs)
-        for spectrum in self._data.values():
-            spectrum.metadata["File"] = str(self.file)
-            spectrum.metadata["file_ext"] = self.file.suffix
-
-    @abstractmethod
-    def _parse(self, file: Path, **kwargs) -> None:
-        """
-        Perform the actual parsing implementation.
-
-        Subclasses must implement this method to extract structured
-        data from the validated file and populate ``self._data``.
-
-        Args:
-            file: Path to the validated file.
-            **kwargs: Additional parser-specific options.
-        """
-        ...
-
-
-class _XPSParser(_Parser):
-    """Abstract base class for all XPS file parsers.
-
-    Subclasses define the structural and semantic rules required to identify
-    and parse a specific XPS file format variant.
-
-    Subclasses must set ``config_file`` and implement ``_parse()``, which
-    should populate ``self._data`` — a ``dict[str, ParsedSpectrum]``
-    mapping NeXus entry names to typed spectral data.
-
-    The ``data`` property exposes this mapping to ``XPSReader.parsed_data_dicts``.
-    File provenance (``File``, ``file_ext``) is stamped into every spectrum's
-    metadata by ``parse()`` immediately after parsing completes.
+    ``config_file`` names the config file in ``pynxtools_xps/config`` that
+    is used for the files of this parser, unless the user gives one.
     """
 
     config_file: ClassVar[str] = ""
     _metadata_exclude_keys: ClassVar[frozenset[str]] = frozenset()
 
-    def __init__(self) -> None:
-        super().__init__()
+    def __repr__(self) -> str:
+        lines = [f"{self.__class__.__name__}"]
+        lines.append(f"Number of parsed entries: {len(self._data)}")
+        lines.append("Entries:")
+        for entry_name, spectrum in self._data.items():
+            lines.append(f"    '{entry_name}':")
+            lines.append(_indent(repr(spectrum), 8))
+        return "\n".join(lines)
+
+    def parse(self, probe: FileProbe, **options: Any) -> None:
+        """Read the file, then write which file each spectrum came from.
+
+        The metadata keys ``File`` and ``file_ext`` can be used in the config
+        files, e.g. ``@attrs:File``.
+        """
+        super().parse(probe, **options)
+        for spectrum in self._data.values():
+            spectrum.metadata["File"] = str(probe.path)
+            spectrum.metadata["file_ext"] = probe.path.suffix
 
     def _filter_metadata(self, raw: dict[str, Any]) -> dict[str, Any]:
         """Return *raw* with all ``_metadata_exclude_keys`` removed."""
         return {k: v for k, v in raw.items() if k not in self._metadata_exclude_keys}
 
 
-class _XPSMetadataParser(_Parser):
+class _XPSMetadataParser(_XPSParser):
     """
-    Abstract base class for supplementary parsers that enrich
-    existing spectral datasets.
+    Base class for parsers of files that only add metadata to the spectra
+    of a main file, e.g. quantification exports.
 
-    Metadata parsers parse auxiliary files (e.g., quantification exports)
-    and inject additional information into spectra produced by a primary
-    ``_XPSParser``.  Like ``_XPSParser``, ``_parse()`` populates
-    ``self._data``, but with **metadata-only** entries:
-    ``ParsedSpectrum(data=None, raw=None, metadata={...})``.
+    ``_parse()`` fills ``self._data`` with metadata-only entries:
+    ``ParsedSpectrum(data=None, raw=None, metadata={...})``. Subclasses name
+    the main parsers they work with in ``compatible_primary``, and set
+    ``role = "metadata"``.
 
-    ``update_main_file_data`` merges ``self._data`` into a caller-supplied
-    ``dict[str, ParsedSpectrum]`` by matching entry names.  The default
-    implementation handles the common case where the metadata parser's
-    entry names are either identical to — or a suffix of — the primary
-    parser's entry names (see ``_matches_entry``).
-
-    ``compatible_primary_parser`` must be set by subclasses.
+    ``add_metadata_to`` adds the metadata to the entries of the main file
+    with the same name, or whose name ends with ``"__" + name``
+    (see ``_matches_entry``).
     """
 
-    compatible_primary_parser: ClassVar[type[_XPSParser]]
-    supported_primary_parser_versions: ClassVar[tuple[VersionRange, ...]] = ()
-
-    @classmethod
-    def supports_parser(cls, parser: type[_XPSParser] | _XPSParser) -> bool:
-        """Return True if *parser* (class or instance) is compatible with this
-        metadata parser."""
-        try:
-            cls._supports_parser(parser)
-            return True
-        except ValueError:
-            return False
-
-    @classmethod
-    def _supports_parser(cls, parser: type[_XPSParser] | _XPSParser) -> None:
-        """Raise ValueError if *parser* is not compatible with this metadata parser.
-
-        Checks:
-
-        1. *parser* is a subclass/instance of ``compatible_primary_parser``.
-        2. If ``supported_primary_parser_versions`` is non-empty: the parser's
-           ``supported_versions`` must overlap with it.
-
-        Subclasses may override this classmethod to add further checks, calling
-        ``super()._supports_parser(parser)`` first to retain the base checks.
-        Failing further checks should also raise an ValueError.
+    def add_metadata_to(self, entries: dict[str, ParsedData]) -> None:
         """
-        parser_cls = parser if isinstance(parser, type) else type(parser)
-
-        if not issubclass(parser_cls, cls.compatible_primary_parser):
-            raise ValueError(
-                f"{cls.__name__} is not compatible with {parser_cls.__name__}: "
-                f"expected a subclass of {cls.compatible_primary_parser.__name__}."
-            )
-
-        if cls.supported_primary_parser_versions and parser_cls.supported_versions:
-            if not version_ranges_overlap(
-                parser_cls.supported_versions,
-                cls.supported_primary_parser_versions,
-            ):
-                raise ValueError(
-                    f"{cls.__name__} does not support any version handled by "
-                    f"{parser_cls.__name__}: no overlap between "
-                    f"{format_version_ranges(parser_cls.supported_versions)} and "
-                    f"{format_version_ranges(cls.supported_primary_parser_versions)}."
-                )
-
-    def update_main_file_data(self, main_file_data: dict[str, ParsedSpectrum]) -> None:
-        """
-        Merge ``self._data`` metadata into matching entries of *main_file_data*.
-
-        For each entry in ``self._data``, finds the first key in
-        *main_file_data* that satisfies ``_matches_entry`` and updates its
-        ``metadata`` dict in-place.
+        Add the metadata of each own entry to the first matching main entry.
 
         Args:
-            main_file_data: Mapping from NeXus entry name to ``ParsedSpectrum``,
-                as produced by the compatible primary parser.
+            entries: The entries of the main file, from NeXus entry name to
+                ``ParsedSpectrum``.
         """
         for meta_entry, meta_spectrum in self._data.items():
-            for main_entry, main_spectrum in main_file_data.items():
+            for main_entry, main_spectrum in entries.items():
                 if self._matches_entry(meta_entry, main_entry):
                     main_spectrum.metadata.update(meta_spectrum.metadata)
                     break

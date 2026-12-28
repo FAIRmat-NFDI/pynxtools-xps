@@ -30,13 +30,14 @@ ScientaIgorParserPEAK
 import json
 import re
 from abc import abstractmethod
-from pathlib import Path
 from typing import Any, ClassVar, cast
 
 import jsonschema
 import numpy as np
 import xarray as xr
 from igor2 import binarywave
+from pynxtools.dataconverter.readers.parsers.parsed_data import ParsedData
+from pynxtools.dataconverter.readers.parsers.probe import FileProbe
 
 from pynxtools_xps.mapping import convert_pascal_to_snake
 from pynxtools_xps.parsers.base import (
@@ -102,7 +103,8 @@ class _IgorWaveParser(_XPSParser):
         {"data", "axis_labels", "data_labels", "units"}
     )
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Internal base: format matching is ensured by the concrete subclass."""
         return True
 
@@ -111,7 +113,7 @@ class _IgorWaveParser(_XPSParser):
         self.lines: list[str] = []
         self._spectrum: dict[str, Any] = {}
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """
         Read the Igor binary wave file and populate ``self._data``.
 
@@ -120,6 +122,7 @@ class _IgorWaveParser(_XPSParser):
         file : Path
             Filepath of the IBW file to be read.
         """
+        file = probe.path
         ibw = binarywave.load(file)
         ibw_version, wave = ibw["version"], ibw["wave"]
 
@@ -164,6 +167,7 @@ class _IgorWaveParser(_XPSParser):
 
         self._spectrum = spectrum
         self._build_parsed_spectra()
+        return self._data
 
     def _build_parsed_spectra(self) -> None:
         """Build one ``ParsedSpectrum`` from ``self._spectrum``."""
@@ -298,10 +302,11 @@ class _IgorWaveParser(_XPSParser):
 class ScientaIgorParserOld(_IgorWaveParser):
     """Parser for IBW files produced by the legacy Scienta SES software."""
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for IBW files with SES-format (non-JSON) note containing [SES]."""
         try:
-            ibw = binarywave.load(file)
+            ibw = binarywave.load(probe.path)
             note = ibw["wave"]["note"].decode("utf-8", errors="ignore")
             try:
                 json.loads(note)
@@ -372,10 +377,11 @@ class ScientaIgorParserOld(_IgorWaveParser):
 class ScientaIgorParserPEAK(_IgorWaveParser):
     """Parser for IBW files produced by Scienta PEAK software."""
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True for IBW files with JSON note containing Version and ImageSource."""
         try:
-            ibw = binarywave.load(file)
+            ibw = binarywave.load(probe.path)
             note = ibw["wave"]["note"].decode("utf-8", errors="ignore")
             data = json.loads(note)
             return "Version" in data and "ImageSource" in data
@@ -444,18 +450,20 @@ class ScientaIgorParser(_XPSParser):
         ScientaIgorParserOld,
     )
 
-    def matches_file(self, file: Path) -> bool:
+    @classmethod
+    def matches_file(cls, probe: FileProbe) -> bool:
         """Return True if any IBW variant recognizes the file."""
-        return any(cls().matches_file(file) for cls in self._SUB_PARSERS)
+        return any(sub.matches_file(probe) for sub in cls._SUB_PARSERS)
 
-    def _parse(self, file: Path, **kwargs) -> None:
+    def _parse(self, probe: FileProbe, **kwargs) -> dict[str, ParsedData]:
         """Dispatch to the first matching strategy and merge its data."""
+        file = probe.path
         for sub_parser_cls in self._SUB_PARSERS:
             sub_parser = sub_parser_cls()
-            if sub_parser.matches_file(file):
-                sub_parser._parse(file, **kwargs)
+            if sub_parser.matches_file(probe):
+                sub_parser._parse(probe, **kwargs)
                 self._data.update(sub_parser.data)
-                return
+                return self._data
         raise ValueError(
             f"{self.__class__.__name__}: no sub parser matched file '{file}'"
         )

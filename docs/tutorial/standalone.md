@@ -120,13 +120,18 @@ pynx convert --params-file params.yaml
 ```
 
 The `params.yaml` in [`examples/specs/sle/`](https://github.com/FAIRmat-NFDI/pynxtools-xps/tree/main/examples/specs/sle){:target="_blank" rel="noopener"}
-supports a `remove_align` keyword. Setting it to `true` removes alignment spectra from the
-output, which can significantly speed up conversion for large files:
+sets the parser option `remove_align` in its `parser-options` section. When this option is
+`true`, the parser leaves out the alignment spectra, which can make the conversion of large
+files much faster:
 
 ```yaml
 # params.yaml excerpt
-remove_align: true
+dataconverter:
+  parser-options:
+    remove_align: true
 ```
+
+On the command line, you give the same option with `--parser-option remove_align=true`.
 
 #### SPECS XML (`.xml`)
 
